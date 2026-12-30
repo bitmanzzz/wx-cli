@@ -2,7 +2,15 @@ import type { Database } from "bun:sqlite";
 import type { Ctx } from "../core/ctx.ts";
 import { messageShards, tableExists } from "../core/ctx.ts";
 import { msgTableName } from "../core/names.ts";
-import { id2uOf, rowToMsg, type Msg } from "./messages.ts";
+import {
+  collectReplyServerIds,
+  id2uOf,
+  lookupQuotedByServerIds,
+  msgSelectCols,
+  rowToMsg,
+  type Msg,
+  type RawMsgRow,
+} from "./messages.ts";
 
 export type WatchRow = Msg & {
   chat: string;
@@ -73,33 +81,30 @@ export function pollOnce(
     const dbs = shards.get(table);
     if (!dbs || dbs.length === 0) continue;
     const since = old?.last ?? 0;
+    const isGroup = chat.endsWith("@chatroom");
+    const nicks = isGroup ? ctx.groupNicknames(chat) : new Map<string, string>();
+    const display = ctx.names.display(chat);
+    const chatRows: { row: RawMsgRow; id2u: Map<number, string> }[] = [];
     for (const db of dbs) {
       if (!tableExists(db, table)) continue;
+      const selectCols = msgSelectCols(db, table);
       const raw = db
-        .query<
-        {
-          local_id: number;
-          local_type: number;
-          create_time: number;
-          real_sender_id: number;
-          message_content: Uint8Array | string | null;
-          WCDB_CT_message_content: number;
-        },
-        [number, number]
-      >(
-        `SELECT local_id, local_type, create_time, real_sender_id,
-                message_content, WCDB_CT_message_content
-         FROM [${table}] WHERE create_time > ?1
-         ORDER BY create_time ASC LIMIT ?2`,
-      )
+        .query<RawMsgRow, [number, number]>(
+          `SELECT ${selectCols}
+           FROM [${table}] WHERE create_time > ?1
+           ORDER BY create_time ASC LIMIT ?2`,
+        )
         .all(since, limit);
-      const isGroup = chat.endsWith("@chatroom");
-      const nicks = isGroup ? ctx.groupNicknames(chat) : new Map<string, string>();
       const id2u = id2uOf(db);
-      const display = ctx.names.display(chat);
-      for (const r of raw) {
-        rows.push({ ...rowToMsg(ctx, chat, isGroup, r, id2u, nicks), chat, chat_display: display });
-      }
+      for (const row of raw) chatRows.push({ row, id2u });
+    }
+    const svrs = collectReplyServerIds(
+      chatRows.map((x) => x.row),
+      isGroup,
+    );
+    const quotedMap = lookupQuotedByServerIds(ctx, chat, isGroup, nicks, svrs, chatRows, dbs);
+    for (const { row, id2u } of chatRows) {
+      rows.push({ ...rowToMsg(ctx, chat, isGroup, row, id2u, nicks, quotedMap), chat, chat_display: display });
     }
   }
 

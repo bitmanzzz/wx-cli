@@ -33,7 +33,7 @@
 | 和某人/某群聊了什么 | `wx history "张三" -n 200` |
 | 某段时间的记录 | `wx history "AI群" --since 2026-10-01 --until 2026-10-31` |
 | 只找图片 / 链接 / 文件 / 语音 | `wx history "AI群" --type image\|link\|file\|voice` |
-| 关键词在哪儿出现过 | `wx search "合同"`、`wx search "合同" --in "客户群"` |
+| 关键词在哪儿出现过 | `wx search "合同"`、`wx search "合同" --in "客户群" --sender "张三" -n 50 --offset 0` |
 | 群里谁最活跃、都发什么 | `wx stats "AI群"` |
 | 今天所有会话里都发生了啥 | `wx timeline --since 2026-10-31 -n 200` |
 | 有新消息就推给我 | `wx watch --interval 1500`（每行一条 JSON，可管道给 `jq`） |
@@ -82,20 +82,57 @@
   "type_code": 49,
   "appmsg_type": 6,                       // 6=文件 5=链接 57=引用 19=聊天记录 33/36=小程序
   "url": "https://…",
-  "local_id": 42
+  "local_id": 42,
+  "server_id": "7061676179016869801",     // 可靠 64 位服务端 ID（字符串防精度丢失）
+  "reply_to": {                           // 仅引用消息存在；无法确定归属的字段为 null，不猜测
+    "server_id": "7061676179016869800",
+    "local_id": 41,                       // 仅通过 server_id 在同会话精确反查命中时填充
+    "sender": "张三",
+    "sender_username": "wxid_zhangsan",
+    "quoted": "合同盖章了吗",              // 自动展开嵌套引用与 XML 实体
+    "type_code": 1,
+    "type_id": "text"
+  },
+  "mentions": [                           // 仅含有效 @ 提及时存在
+    { "username": "wxid_zhangsan", "display": "张三", "is_all": false },
+    { "username": "notify@all", "display": "所有人", "is_all": true }
+  ]
 }
 ```
 
-引用消息会展开成两行：
+引用消息仍兼容原有两行文本展示（嵌套引用会还原为被引用消息的真实回复文本，而非原始 XML）：
 
 ```
 [引用] 收到，明天处理
   ↳ 张三: 合同盖章了吗
 ```
 
+- `mentions` 优先解析 `source`（`<msgsource><atuserlist>`）中的确定 `username`；当 `<atuserlist>` 缺失时，群聊文本中微信特有的 `@昵称\u2005` 仅提取 `display`，`username` 严格为 `null`（绝不按昵称猜测归属）。
+- `history` 顶层同样返回 `total_matched`、`limit`、`offset`、`has_more`、`truncated`、`truncation_reason`，并支持 `--sender <发言人>` 按 `username` / 备注 / 昵称 / 群昵称筛选。
+
 ### search
 
-`search` 的结果是 `messages` 的同构体 + `chat` / `chat_display`；`source` 说明走的哪条路（`message_fts` 或 `shards`）。
+`search` 的结果是 `messages` 的同构体 + `chat` / `chat_display`（优先 `message_fts.db` 并批量回查分片补全发言人、`reply_to` 与 `mentions`；无命中或传 `--no-fts` 时回退分片扫描，兼容 zstd 压缩正文）。
+
+顶层包含可靠的查询计数与分页截断状态：
+
+```json
+{
+  "keyword": "合同",
+  "count": 20,
+  "total_matched": 45,
+  "limit": 20,
+  "offset": 0,
+  "has_more": true,
+  "truncated": true,
+  "truncation_reason": "limit",
+  "source": "message_fts",
+  "results": [ ... ]
+}
+```
+
+- 恰好满页（如 `total_matched == 20, limit == 20, offset == 0`）时 `has_more: false, truncated: false, truncation_reason: null`。
+- 支持 `--in <会话>`、`--since`、`--until`、`--offset`、`--limit/-n`、`--sender <发言人>`、`--type <类型>`、`--no-fts`；所有过滤均在分页限量前执行，避免漏查。
 
 ### stats
 
@@ -169,6 +206,12 @@ wx export "客户群" --since 2026-10-01 --until 2026-10-31 -f markdown -o oct.m
 
 # 谁在群里发言最多
 wx stats "客户群" | jq -r '.top_senders[:5][] | "\(.count)\t\(.sender)"'
+
+# 只看群里某人发起的引用回复，按结构化锚点确认回应对象
+wx history "客户群" --sender "李四" -n 200 | jq -r '.messages[] | select(.reply_to) | "\(.time)  \(.sender) ↳ \(.reply_to.sender // "?"): \(.reply_to.quoted // "")"'
+
+# 在指定群里按发言人和时间范围分页搜索，并查看是否截断
+wx search "合同" --in "客户群" --sender "李四" --since 2026-10-01 -n 50 --offset 0 | jq '{count, total_matched, has_more, truncated, source}'
 
 # 全库找出所有带链接的消息
 wx history "客户群" --type link -n 500 | jq -r '.messages[] | select(.url) | "\(.time)\t\(.url)"'

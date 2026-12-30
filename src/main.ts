@@ -33,8 +33,8 @@ const HELP = `wx — 本地微信数据 CLI（macOS / 微信 4.x）
   wx sessions                 最近会话
   wx unread                   有未读的会话
   wx new-messages             上次检查后的新消息
-  wx history <会话>           聊天记录（-n / --since / --until / --type）
-  wx search <关键词>          全库搜索（--in <会话>）
+  wx history <会话>           聊天记录（-n / --offset / --since / --until / --type / --sender）
+  wx search <关键词>          全库搜索（--in / --since / --until / --offset / --sender / --type / --no-fts）
   wx stats <会话>             聊天统计
   wx timeline                 跨会话时间线（--since/--until/--type）
   wx watch                    实时监听新消息（NDJSON，Ctrl-C 退出）
@@ -200,12 +200,17 @@ async function main() {
       case "history": {
         const chat = args._[1];
         if (!chat) die("用法: wx history <会话>");
+        const offset = flagNum(args, "offset", 0);
+        const msgType = flagStr(args, "type");
+        const sender = flagStr(args, "sender");
+        const hasLimit = flagStr(args, "limit") !== undefined;
         const data = listMessages(ctx, chat, {
-          limit: limit || 50,
-          offset: flagNum(args, "offset", 0),
+          limit: hasLimit ? limit : 50,
+          offset,
           since,
           until,
-          msgType: flagStr(args, "type"),
+          msgType,
+          sender,
         });
         print({
           ...data,
@@ -214,7 +219,7 @@ async function main() {
             chatLatest: data.chat_latest_timestamp,
             chatLatestDb: data.chat_latest_db,
             chatUsername: data.chat,
-            windowed: Boolean(since || until || flagNum(args, "offset", 0) > 0 || flagStr(args, "type")),
+            windowed: Boolean(since || until || offset > 0 || msgType || sender),
           }),
         });
         return;
@@ -222,13 +227,37 @@ async function main() {
       case "search": {
         const kw = args._[1];
         if (!kw) die("用法: wx search <关键词>");
-        const { hits, source } = searchMessages(ctx, kw, {
-          limit: limit || 100,
+        const offset = flagNum(args, "offset", 0);
+        const inChat = flagStr(args, "in");
+        const sender = flagStr(args, "sender");
+        const msgType = flagStr(args, "type");
+        const noFts = flagBool(args, "no-fts");
+        const hasLimit = flagStr(args, "limit") !== undefined;
+        const res = searchMessages(ctx, kw, {
+          limit: hasLimit ? limit : 100,
+          offset,
           since,
           until,
-          inChat: flagStr(args, "in"),
+          inChat,
+          sender,
+          msgType,
+          noFts,
         });
-        print({ keyword: kw, count: hits.length, source, results: hits, meta: meta(ctx) });
+        print({
+          keyword: kw,
+          count: res.returned,
+          total_matched: res.total_matched,
+          limit: res.limit,
+          offset: res.offset,
+          has_more: res.has_more,
+          truncated: res.truncated,
+          truncation_reason: res.truncation_reason,
+          source: res.source,
+          results: res.hits,
+          meta: meta(ctx, {
+            windowed: Boolean(since || until || offset > 0 || inChat || sender || msgType),
+          }),
+        });
         return;
       }
       case "timeline": {

@@ -56,9 +56,9 @@ wx doctor                              # 环境 / 密钥覆盖 / 缓存
 wx sessions -n 20                      # 最近会话（--filter private,group）
 wx unread                              # 有未读的会话
 wx new-messages                        # 上次检查后的新消息（--peek 不推进游标）
-wx history "张三" -n 200                # 聊天记录
+wx history "张三" -n 200                # 聊天记录（支持 --offset / --sender / --type）
 wx history "AI群" --since 2026-04-01 --until 2026-04-15 --type image
-wx search "关键词" --in "工作群"         # 全库搜索（message_fts + 分片回退）
+wx search "关键词" --in "工作群" --sender "张三" -n 50 --offset 0  # 全库搜索（message_fts + 分片回退，支持 --type / --no-fts）
 wx stats "AI群"                        # 总量、时间跨度、发言排行、类型分布
 wx timeline --since 2026-10-01 -n 100  # 跨会话时间线（--after/--before 翻页、--type 过滤）
 wx watch --interval 1500               # 实时监听新消息（NDJSON，Ctrl-C 退出；--once 单次）
@@ -93,6 +93,8 @@ wx favorites --type article --query 关键词
 | `meta.chat_latest_timestamp` | 本次结果里最新一条消息的时间 |
 
 - 群消息带稳定身份三件套：`sender_username`（wxid）、`sender_contact_display`、`sender_group_nickname`
+- 引用消息与 `@` 提及在保留原 `content` 文本显示的同时输出结构化 `reply_to`（`server_id`、`local_id`、`sender`、`sender_username`、`quoted`、`type_code`、`type_id`）与 `mentions[]`（`username`、`display`、`is_all`）；无法确定归属时相关 ID 为 `null`，不做猜测
+- `search` / `history` 返回可靠计数与截断状态：`total_matched`、`limit`、`offset`、`has_more`、`truncated`、`truncation_reason`
 - `attachment_id` 是 base64url 的 JSON（`v/chat/local_id/create_time/kind/db`），可跨命令传递
 
 ## 6. 使用规则（重要）
