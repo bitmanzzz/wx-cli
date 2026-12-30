@@ -10,6 +10,8 @@
   - `windowed` 表示调用方传了 `--since/--until/--offset/--type`，结果只是切片
   - `possibly_stale` / `possibly_stale_unknown_shards` 表示可能漏数据，先看 `meta.unknown_shards`
 - 会话解析：可以用备注名、微信昵称或 username。同名多结果时命令会报错并列出候选，此时改用 username。
+- 群聊回复与 `@` 关系：直接读取结构化 `reply_to` 与 `mentions`（缺失可靠 ID 时对应字段为 `null`，不按相邻消息猜测归属）。
+- 搜索与分页：`wx search`（及 `wx history`）支持 `--in`、`--since`、`--until`、`--offset`、`--sender`、`--type`（`search` 另支持 `--no-fts` 强制走分片扫描）；判断结果是否被截断以 `total_matched`、`has_more`、`truncated` 为准。
 - 附件：先用 `wx attachments <会话>` 拿 `attachment_id`，再 `wx extract <id> -o <路径>`；`dat_path` 为 null 说明本机没有该文件。
 - 调试：`wx tables` 看表名、`wx schema <db>` 看结构、`wx raw <db> "<SQL>"` 跑任意查询。
 

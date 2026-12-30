@@ -3,7 +3,15 @@ import type { Ctx } from "../core/ctx.ts";
 import { messageShards, tableExists } from "../core/ctx.ts";
 import { msgTableName } from "../core/names.ts";
 import { fmtTime } from "../core/format.ts";
-import { id2uOf, rowToMsg, type Msg } from "./messages.ts";
+import {
+  collectReplyServerIds,
+  id2uOf,
+  lookupQuotedByServerIds,
+  msgSelectCols,
+  rowToMsg,
+  type Msg,
+  type RawMsgRow,
+} from "./messages.ts";
 
 export type TimelineRow = Msg & {
   chat: string;
@@ -77,10 +85,6 @@ export function timeline(
   const considered = sessions.filter((s) => !until || s.last_timestamp >= (since ?? 0));
   const shards = shardIndex(ctx);
 
-  const typeFilter =
-    opts.msgType && opts.msgType.length > 0
-      ? ` AND (local_type & 4294967295) IN (${opts.msgType.join(",")})`
-      : "";
   const rows: TimelineRow[] = [];
   let queried = 0;
 
@@ -90,42 +94,42 @@ export function timeline(
     if (!dbs || dbs.length === 0) continue;
     queried++;
     const clauses: string[] = [];
-    if (since) clauses.push(`create_time >= ${Math.floor(since)}`);
-    if (until) clauses.push(`create_time <= ${Math.floor(until)}`);
+    if (since !== undefined) clauses.push(`create_time >= ${Math.floor(since)}`);
+    if (until !== undefined) clauses.push(`create_time <= ${Math.floor(until)}`);
+    if (opts.msgType && opts.msgType.length > 0) {
+      clauses.push(`(local_type & 4294967295) IN (${opts.msgType.join(",")})`);
+    }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const isGroup = s.username.endsWith("@chatroom");
     const nicks = isGroup ? ctx.groupNicknames(s.username) : new Map<string, string>();
     const display = ctx.names.display(s.username);
     const ctype = chatTypeOf(s.username);
+    const chatRows: { row: RawMsgRow; id2u: Map<number, string> }[] = [];
     for (const db of dbs) {
       if (!tableExists(db, table)) continue;
+      const selectCols = msgSelectCols(db, table);
       const raw = db
-        .query<
-          {
-            local_id: number;
-            local_type: number;
-            create_time: number;
-            real_sender_id: number;
-            message_content: Uint8Array | string | null;
-            WCDB_CT_message_content: number;
-          },
-          []
-        >(
-          `SELECT local_id, local_type, create_time, real_sender_id,
-                  message_content, WCDB_CT_message_content
-           FROM [${table}] ${where}${typeFilter}
-           ORDER BY create_time DESC LIMIT ${perChat}`,
+        .query<RawMsgRow, []>(
+          `SELECT ${selectCols}
+           FROM [${table}] ${where}
+           ORDER BY create_time DESC, local_id DESC LIMIT ${perChat}`,
         )
         .all();
       const id2u = id2uOf(db);
-      for (const r of raw) {
-        rows.push({
-          ...rowToMsg(ctx, s.username, isGroup, r, id2u, nicks),
-          chat: s.username,
-          chat_display: display,
-          chat_type: ctype,
-        });
-      }
+      for (const row of raw) chatRows.push({ row, id2u });
+    }
+    const svrs = collectReplyServerIds(
+      chatRows.map((x) => x.row),
+      isGroup,
+    );
+    const quotedMap = lookupQuotedByServerIds(ctx, s.username, isGroup, nicks, svrs, chatRows, dbs);
+    for (const { row, id2u } of chatRows) {
+      rows.push({
+        ...rowToMsg(ctx, s.username, isGroup, row, id2u, nicks, quotedMap),
+        chat: s.username,
+        chat_display: display,
+        chat_type: ctype,
+      });
     }
   }
 
